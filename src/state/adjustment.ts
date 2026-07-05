@@ -688,6 +688,11 @@ export class Adjustment {
     /**
      * Check whether ingredients are safe (ingredients are net-produceable, or
      * have no recipes in the entire data set based on `noRecipeItemIds`).
+     * Unproduceable ingredients may be conjured as high-cost inputs, except
+     * into recipes flagged `recycling`: there, a single conjured item yields
+     * many outputs and undercuts the cost of sourcing those outputs directly,
+     * so only true raw materials (`noRecipeItemIds`) are safe. Evaluated live
+     * so that pruning cascades through chains of recycling recipes.
      * This only checks one level deep, but continues iterating over the list of
      * itemIds until it no longer finds any inviable recipes to remove. This
      * code is intended only to catch simple recycling loops that are infeasible
@@ -705,8 +710,18 @@ export class Adjustment {
               if (
                 // Ingredient is excluded
                 settings.excludedItemIds.has(ingredientId) ||
-                // Ingredient is not produceable by any included recipes
-                itemAvailableRecipeIds[ingredientId].length === 0 ||
+                /**
+                 * Ingredient is not produceable by any included recipes; allow
+                 * conjuring it as a high-cost input, except into a recycling
+                 * recipe, where a single conjured item yields many outputs and
+                 * undercuts the cost of sourcing those outputs directly. Only
+                 * true raw materials (`noRecipeItemIds`) may feed a recycling
+                 * recipe this way. Evaluated live so that pruning cascades
+                 * through chains of recycling recipes.
+                 */
+                (itemAvailableRecipeIds[ingredientId].length === 0 &&
+                  (!recipe.flags.has('recycling') ||
+                    data.noRecipeItemIds.has(ingredientId))) ||
                 // Ingredient is net-produced by this recipe
                 recipe.produces.has(ingredientId)
               )
@@ -750,6 +765,9 @@ export class Adjustment {
          * 1) Removes a recipe because an ingredient cannot be produced
          * 2) Later determines that ingredient has no valid recipes at all
          * Algorithm needs to re-add this recipe as an option for the item.
+         * Recycling recipes are never re-added: they were pruned because
+         * their feed cannot be produced, and re-adding would allow conjuring
+         * the feed into the recycler.
          */
         if (
           // This ingredient cannot be produced
@@ -757,9 +775,10 @@ export class Adjustment {
           // Some recipes were removed because of this ingredient
           removals[itemId]?.length
         ) {
-          removals[itemId].forEach(([i, r]) =>
-            itemAvailableRecipeIds[i].push(r),
-          );
+          removals[itemId].forEach(([i, r]) => {
+            if (!adjustedRecipe[r].flags.has('recycling'))
+              itemAvailableRecipeIds[i].push(r);
+          });
           delete removals[itemId];
           filtered = true;
         }

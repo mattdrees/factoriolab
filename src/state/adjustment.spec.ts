@@ -1122,6 +1122,145 @@ describe('Adjustment', () => {
         result.itemAvailableRecipeIds[ItemId.ElectronicCircuit].length,
       ).toEqual(1);
     });
+
+    it('should prune a recycling recipe fed by an unproduceable non-raw ingredient, keep a non-recycling recipe with the same ingredient, and keep a recycling recipe fed by a true raw material', () => {
+      const adjustedRecipe = mocks.getAdjustedDataset().adjustedRecipe;
+      // Recycling recipe fed by an unproduceable ingredient that is NOT a
+      // raw material: the recipe should be pruned.
+      adjustedRecipe[RecipeId.IronOre].flags = new Set<RecipeFlag>([
+        'recycling',
+      ]);
+      adjustedRecipe[RecipeId.IronOre].in = { [ItemId.Coal]: rational.one };
+      adjustedRecipe[RecipeId.IronOre].out = {
+        [ItemId.ElectronicCircuit]: rational.one,
+      };
+      adjustedRecipe[RecipeId.IronOre].produces = new Set();
+      adjustedRecipe[RecipeId.IronOre].output = {};
+      // Non-recycling recipe fed by the same unproduceable ingredient: the
+      // recipe should stay available (existing conjuring behavior).
+      adjustedRecipe[RecipeId.IronPlate].in = { [ItemId.Coal]: rational.one };
+      adjustedRecipe[RecipeId.IronPlate].out = {
+        [ItemId.PlasticBar]: rational.one,
+      };
+      adjustedRecipe[RecipeId.IronPlate].produces = new Set();
+      adjustedRecipe[RecipeId.IronPlate].output = {};
+      // Recycling recipe fed by an unproduceable ingredient that IS a true
+      // raw material (`noRecipeItemIds`): the recipe should stay available.
+      adjustedRecipe[RecipeId.Concrete].flags = new Set<RecipeFlag>([
+        'recycling',
+      ]);
+      adjustedRecipe[RecipeId.Concrete].in = {
+        [ItemId.CopperOre]: rational.one,
+      };
+      adjustedRecipe[RecipeId.Concrete].out = {
+        [ItemId.SteelPlate]: rational.one,
+      };
+      adjustedRecipe[RecipeId.Concrete].produces = new Set();
+      adjustedRecipe[RecipeId.Concrete].output = {};
+      const keepSet = new Set<string>([
+        RecipeId.IronOre,
+        RecipeId.IronPlate,
+        RecipeId.Concrete,
+      ]);
+      Object.keys(adjustedRecipe).forEach((k) => {
+        if (!keepSet.has(k)) delete adjustedRecipe[k];
+      });
+      const data = mocks.getDataset();
+      data.noRecipeItemIds.delete(ItemId.Coal);
+      data.noRecipeItemIds.add(ItemId.CopperOre);
+      const result = service.finalizeData(
+        {},
+        adjustedRecipe,
+        settingsStore.settings(),
+        data,
+      );
+      expect(result.itemAvailableRecipeIds[ItemId.ElectronicCircuit]).toEqual(
+        [],
+      );
+      expect(result.itemAvailableRecipeIds[ItemId.PlasticBar]).toEqual([
+        RecipeId.IronPlate,
+      ]);
+      expect(result.itemAvailableRecipeIds[ItemId.SteelPlate]).toEqual([
+        RecipeId.Concrete,
+      ]);
+    });
+
+    it('should cascade a prune through a chain of recycling recipes', () => {
+      const adjustedRecipe = mocks.getAdjustedDataset().adjustedRecipe;
+      // Recycler A: fed by an unproduceable, non-raw ingredient, so it is
+      // pruned.
+      adjustedRecipe[RecipeId.IronOre].flags = new Set<RecipeFlag>([
+        'recycling',
+      ]);
+      adjustedRecipe[RecipeId.IronOre].in = { [ItemId.Coal]: rational.one };
+      adjustedRecipe[RecipeId.IronOre].out = {
+        [ItemId.ElectronicCircuit]: rational.one,
+      };
+      adjustedRecipe[RecipeId.IronOre].produces = new Set();
+      adjustedRecipe[RecipeId.IronOre].output = {};
+      // Recycler B: fed only by recycler A's output, so once A is pruned, B's
+      // ingredient becomes unproduceable too and B must be pruned as well.
+      adjustedRecipe[RecipeId.IronPlate].flags = new Set<RecipeFlag>([
+        'recycling',
+      ]);
+      adjustedRecipe[RecipeId.IronPlate].in = {
+        [ItemId.ElectronicCircuit]: rational.one,
+      };
+      adjustedRecipe[RecipeId.IronPlate].out = {
+        [ItemId.PlasticBar]: rational.one,
+      };
+      adjustedRecipe[RecipeId.IronPlate].produces = new Set();
+      adjustedRecipe[RecipeId.IronPlate].output = {};
+      const keepSet = new Set<string>([RecipeId.IronOre, RecipeId.IronPlate]);
+      Object.keys(adjustedRecipe).forEach((k) => {
+        if (!keepSet.has(k)) delete adjustedRecipe[k];
+      });
+      const data = mocks.getDataset();
+      data.noRecipeItemIds.delete(ItemId.Coal);
+      const result = service.finalizeData(
+        {},
+        adjustedRecipe,
+        settingsStore.settings(),
+        data,
+      );
+      expect(result.itemAvailableRecipeIds[ItemId.ElectronicCircuit]).toEqual(
+        [],
+      );
+      expect(result.itemAvailableRecipeIds[ItemId.PlasticBar]).toEqual([]);
+    });
+
+    it('should not re-add a pruned recycling recipe once its ingredient is confirmed to have no valid recipes at all', () => {
+      const adjustedRecipe = mocks.getAdjustedDataset().adjustedRecipe;
+      adjustedRecipe[RecipeId.IronOre].flags = new Set<RecipeFlag>([
+        'recycling',
+      ]);
+      adjustedRecipe[RecipeId.IronOre].in = { [ItemId.Coal]: rational.one };
+      adjustedRecipe[RecipeId.IronOre].out = {
+        [ItemId.ElectronicCircuit]: rational.one,
+      };
+      adjustedRecipe[RecipeId.IronOre].produces = new Set();
+      adjustedRecipe[RecipeId.IronOre].output = {};
+      const keepSet = new Set<string>([RecipeId.IronOre]);
+      Object.keys(adjustedRecipe).forEach((k) => {
+        if (!keepSet.has(k)) delete adjustedRecipe[k];
+      });
+      const data = mocks.getDataset();
+      data.noRecipeItemIds.delete(ItemId.Coal);
+      const result = service.finalizeData(
+        {},
+        adjustedRecipe,
+        settingsStore.settings(),
+        data,
+      );
+      // The ingredient itself ends up with zero valid recipes at all, which
+      // is what triggers the re-add fallback...
+      expect(result.itemAvailableRecipeIds[ItemId.Coal]).toEqual([]);
+      // ...but the recycling recipe it blocked must stay pruned rather than
+      // be resurrected by that fallback.
+      expect(result.itemAvailableRecipeIds[ItemId.ElectronicCircuit]).toEqual(
+        [],
+      );
+    });
   });
 
   describe('computeRecipeSettings', () => {
